@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>身份证A4打印生成器 (带预览版)</title>
+    <style>
+        /* --- 基础样式 --- */
+        body { font-family: 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background-color: #f4f4f9; display: flex; flex-direction: column; align-items: center; padding: 20px; color: #333; }
+        h1 { margin-bottom: 10px; }
+        .tips { font-size: 14px; color: #666; margin-top: 10px; max-width: 700px; text-align: center; background: #e9ecef; padding: 10px; border-radius: 5px;}
+        .security-tip { color: #2e7d32; font-weight: 500; }
+
+        /* --- 上传区域样式 --- */
+        .container { display: flex; gap: 20px; flex-wrap: wrap; justify-content: center; margin: 30px 0; }
+        .upload-box {
+            width: 280px; height: 170px; border: 3px dashed #ccc; border-radius: 12px;
+            display: flex; flex-direction: column; align-items: center; justify-content: center;
+            background-color: white; cursor: pointer; transition: 0.3s; position: relative; overflow: hidden;
+        }
+        .upload-box:hover { border-color: #4CAF50; background-color: #f1f8e9; }
+        .upload-box.loaded { border-style: solid; border-color: #4CAF50; } /* 图片加载后的样式 */
+        .upload-box img { width: 100%; height: 100%; object-fit: contain; display: none; padding: 5px; box-sizing: border-box;}
+        .upload-box p { color: #999; pointer-events: none; text-align: center; font-weight: 500; }
+        .upload-box input { position: absolute; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+
+        /* --- 按钮样式 --- */
+        .action-area { margin-bottom: 30px; text-align: center; }
+        #btn-generate {
+            padding: 15px 50px; font-size: 20px; color: white; background-color: #2196F3; /* 改用蓝色，区分预览 */
+            border: none; border-radius: 8px; cursor: pointer; box-shadow: 0 4px 8px rgba(33, 150, 243, 0.3);
+            transition: 0.2s; font-weight: bold;
+            display: none; /* 默认隐藏，有预览才显示 */
+        }
+        #btn-generate:hover { background-color: #1976D2; box-shadow: 0 6px 12px rgba(33, 150, 243, 0.4); }
+        
+        /* --- 预览区域样式 (新增) --- */
+        #preview-section { display: none; margin-top: 20px; width: 100%; max-width: 800px; flex-direction: column; align-items: center;}
+        .preview-title-area { display: flex; align-items: center; gap: 10px; margin-bottom: 15px; }
+        .preview-title-area h2 { margin: 0; color: #555;}
+        .preview-badge { background: #ff9800; color: white; padding: 4px 8px; border-radius: 4px; font-size: 12px; }
+        
+        .preview-canvas-container {
+            width: 100%; /* 容器占满宽度 */
+            /* A4 比例的容器，利用 padding-bottom Hack 实现响应式 */
+            padding-bottom: 141.4%; /* (29.7 / 21.0) * 100% = 141.4% */
+            position: relative;
+            background: white;
+            box-shadow: 0 10px 30px rgba(0,0,0,0.15); border-radius: 8px;
+            overflow: hidden;
+        }
+        #canvas-preview {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%; /* Canvas 撑满容器 */
+        }
+
+        /* --- 隐藏的高清画布 --- */
+        #canvas-hd { display: none; } 
+    </style>
+</head>
+<body>
+
+    <h1>身份证 A4 排版工具</h1>
+    <p class="tips security-tip">🔒 安全声明：所有图片处理均在您的浏览器本地完成，照片不会离开您的电脑。</p>
+
+    <div class="container">
+        <div class="upload-box" id="box-front">
+            <p>👉 点击或拖拽上传<br>【身份证 正面 (人像)】</p>
+            <img id="img-front-thumb">
+            <input type="file" id="input-front" accept="image/png, image/jpeg, image/jpg">
+        </div>
+
+        <div class="upload-box" id="box-back">
+            <p>👉 点击或拖拽上传<br>【身份证 反面 (国徽)】</p>
+            <img id="img-back-thumb">
+            <input type="file" id="input-back" accept="image/png, image/jpeg, image/jpg">
+        </div>
+    </div>
+
+    <div class="action-area">
+        <button id="btn-generate" onclick="downloadHDImage()">下载高清打印版 A4 图片</button>
+        <p class="tips" id="download-tip" style="display: none;">💡 打印小贴士：打印时请务必选择“实际大小”或“100%比例”，不要选“适应页面”。</p>
+    </div>
+
+    <div id="preview-section">
+        <div class="preview-title-area">
+            <h2>排版效果预览</h2>
+            <span class="preview-badge">屏幕低清预览</span>
+        </div>
+        <div class="preview-canvas-container">
+            <canvas id="canvas-preview"></canvas>
+        </div>
+    </div>
+
+    <canvas id="canvas-hd"></canvas>
+
+    <script>
+        // === 全局变量 ===
+        let imgFrontData = null; // 存储加载完成的正面图片对象
+        let imgBackData = null;  // 存储加载完成的反面图片对象
+
+        // === 初始化事件监听 ===
+        // 当用户选择图片时，触发 handleFileSelect 函数
+        setupUpload('input-front', 'img-front-thumb', 'box-front', (img) => {
+            imgFrontData = img;
+            checkAndPreview(); // 每次上传成功都检查是否可以预览
+        });
+        setupUpload('input-back', 'img-back-thumb', 'box-back', (img) => {
+            imgBackData = img;
+            checkAndPreview();
+        });
+
+        // === 工具函数：处理文件上传和缩略图显示 ===
+        function setupUpload(inputId, imgId, boxId, callback) {
+            document.getElementById(inputId).addEventListener('change', function(e) {
+                const file = e.target.files[0];
+                if (!file) return;
+
+                const reader = new FileReader();
+                reader.onload = function(event) {
+                    const img = new Image();
+                    img.onload = function() {
+                        // 1. 更新缩略图界面
+                        const thumb = document.getElementById(imgId);
+                        thumb.src = event.target.result;
+                        thumb.style.display = 'block';
+                        const box = document.getElementById(boxId);
+                        box.querySelector('p').style.display = 'none'; // 隐藏文字
+                        box.classList.add('loaded'); // 添加已加载样式
+                        // 2. 执行回调，保存图片对象
+                        callback(img); 
+                    };
+                    img.src = event.target.result;
+                };
+                reader.readAsDataURL(file);
+            });
+        }
+
+        // === 核心函数 1：检查是否齐备并执行预览绘图 ===
+        function checkAndPreview() {
+            // 只有当两张图都加载完成后，才开始处理
+            if (imgFrontData && imgBackData) {
+                document.getElementById('preview-section').style.display = 'flex';
+                document.getElementById('btn-generate').style.display = 'inline-block';
+                document.getElementById('download-tip').style.display = 'block';
+                // 执行在屏幕画布上绘图
+                drawToCanvas('canvas-preview', 800); // 设定预览宽度为 800px，高度自动计算
+            }
+        }
+
+        // === 核心函数 2：通用绘图逻辑 (关键修改) ===
+        // 这个函数既能画高清图，也能画预览图，取决于传入的 canvasId 和目标宽度
+        function drawToCanvas(canvasId, targetWidth) {
+            const canvas = document.getElementById(canvasId);
+            const ctx = canvas.getContext('2d');
+
+            // A4 比例常数
+            const A4_RATIO = 297 / 210;
+            // 计算目标高度
+            const targetHeight = Math.round(targetWidth * A4_RATIO);
+
+            // 设置画布分辨率
+            canvas.width = targetWidth;
+            canvas.height = targetHeight;
+
+            // 1. 填充白色背景
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, targetWidth, targetHeight);
+
+            // === 计算身份证在当前画布上的尺寸和位置 ===
+            // 身份证标准宽 85.6mm，A4宽 210mm。比例约为 0.4076
+            const ID_SCALE_FACTOR = 85.6 / 210;
+            
+            const idDrawWidth = Math.round(targetWidth * ID_SCALE_FACTOR);
+            // 身份证标准高 54mm，宽 85.6mm。比例约为 0.6308
+            const ID_ASPECT_RATIO = 54 / 85.6;
+            const idDrawHeight = Math.round(idDrawWidth * ID_ASPECT_RATIO);
+
+            // 计算居中位置
+            const centerX = (targetWidth - idDrawWidth) / 2;
+            // 垂直位置 (正面在 25% 处，反面在 55% 处)
+            const posY_Front = targetHeight * 0.25;
+            const posY_Back = targetHeight * 0.55;
+
+            // 2. 绘制图片 (使用高质量插值)
+            ctx.imageSmoothingEnabled = true;
+            ctx.imageSmoothingQuality = 'high';
+            ctx.drawImage(imgFrontData, centerX, posY_Front, idDrawWidth, idDrawHeight);
+            ctx.drawImage(imgBackData, centerX, posY_Back, idDrawWidth, idDrawHeight);
+
+            // 3. 绘制描边 (浅灰色，方便裁剪)
+            ctx.strokeStyle = '#e0e0e0';
+            // 根据画布大小调整线条粗细，高清图线条粗，预览图线条细
+            ctx.lineWidth = targetWidth > 2000 ? 4 : 2; 
+            ctx.strokeRect(centerX, posY_Front, idDrawWidth, idDrawHeight);
+            ctx.strokeRect(centerX, posY_Back, idDrawWidth, idDrawHeight);
+        }
+
+
+        // === 核心函数 3：下载高清图 ===
+        function downloadHDImage() {
+            if (!imgFrontData || !imgBackData) return;
+
+            // 300 DPI 下的 A4 像素宽度
+            const HD_WIDTH = 2480; 
+            
+            // 在隐藏的高清画布上绘图
+            drawToCanvas('canvas-hd', HD_WIDTH);
+
+            // 触发下载
+            const canvasHD = document.getElementById('canvas-hd');
+            // 将画布转换为 Blob 对象 (更好的处理大文件)
+            canvasHD.toBlob(function(blob) {
+                 const link = document.createElement('a');
+                 link.download = '身份证A4打印版(高清).jpg';
+                 link.href = URL.createObjectURL(blob);
+                 link.click();
+                 // 清理内存
+                 URL.revokeObjectURL(link.href);
+            }, 'image/jpeg', 0.98); // 0.98 高质量 JPG
+        }
+    </script>
+</body>
+</html>
